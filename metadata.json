@@ -1,0 +1,6 @@
+{
+  "name": "StoreOps",
+  "description": "Mobile-first operations PWA for multi-store grocery and gas station management with role-based access, inventory tracking, expense logging, audit trails, and offline Firestore persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

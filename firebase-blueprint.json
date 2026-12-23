@@ -1,0 +1,674 @@
+{
+  "entities": {
+    "ConfigBootstrap": {
+      "title": "ConfigBootstrap",
+      "description": "One-time immutable bootstrap lock proving the first admin account has been initialized. Contains no PII.",
+      "type": "object",
+      "properties": {
+        "initialized": {
+          "type": "boolean",
+          "description": "Always true once claimed atomically with the first admin user document."
+        },
+        "initializedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when initial admin setup completed."
+        }
+      },
+      "required": ["initialized", "initializedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private employee or admin account record containing email, role, assigned stores, and granular permissions.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "employeeId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Normalized uppercase employee identifier such as E101."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Internal Auth email mapped from employee ID (e.g. e101@storeops.local)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Full display name of the staff member."
+        },
+        "jobRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Operational job title such as Owner, Store Manager, or Cashier."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "employee"],
+          "description": "Authorization tier enforced by Firestore rules."
+        },
+        "assignedStoreIds": {
+          "type": "array",
+          "description": "Bounded list of up to 25 assigned store document IDs."
+        },
+        "permissions": {
+          "type": "object",
+          "description": "Explicit boolean permission flags for employee modules."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this user is currently active. False revokes all Firestore access immediately."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "employeeId",
+        "email",
+        "name",
+        "jobRole",
+        "role",
+        "assignedStoreIds",
+        "permissions",
+        "active",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedBy",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "StaffDirectoryEntry": {
+      "title": "StaffDirectoryEntry",
+      "description": "Split PII-free directory projection used so employees with viewStaff can list coworkers in their assigned stores without accessing emails or permission matrices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "jobRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "employee"]
+        },
+        "assignedStoreIds": {
+          "type": "array",
+          "description": "Bounded list of up to 25 assigned store document IDs."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "uid",
+        "employeeId",
+        "name",
+        "jobRole",
+        "role",
+        "assignedStoreIds",
+        "active",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "Store": {
+      "title": "Store",
+      "description": "A grocery store, gas station, or combined location owned by the business.",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "type": {
+          "type": "string",
+          "enum": ["grocery", "gas_station", "combined"]
+        },
+        "address": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "storeId",
+        "name",
+        "type",
+        "address",
+        "active",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedBy",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Tracked stock item scoped strictly to a single store.",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "item": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_\\-.]+$"
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["each", "case", "box", "lb", "oz", "gal", "pack", "pallet"]
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$",
+          "description": "Optional ISO date YYYY-MM-DD for perishable tracking."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "storeId",
+        "item",
+        "sku",
+        "quantity",
+        "unit",
+        "expiryDate",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedBy",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Store operating expense recorded in USD.",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["fuel_supply", "inventory_restock", "utilities", "maintenance", "payroll", "supplies", "vendor", "other"]
+        },
+        "amountUsd": {
+          "type": "number"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "storeId",
+        "category",
+        "amountUsd",
+        "date",
+        "note",
+        "createdBy",
+        "createdByName",
+        "createdAt",
+        "updatedBy",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only history capturing who created, updated, deactivated, or deleted records and when.",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "actorEmployeeId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["create", "update", "deactivate", "reactivate", "delete", "bootstrap"]
+        },
+        "collectionName": {
+          "type": "string",
+          "enum": ["users", "stores", "inventory", "expenses", "config"]
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "actorUid",
+        "actorName",
+        "actorEmployeeId",
+        "action",
+        "collectionName",
+        "documentId",
+        "storeId",
+        "summary",
+        "timestamp"
+      ]
+    },
+    "ExcessRequestPublic": {
+      "title": "ExcessRequestPublic",
+      "description": "PHASE 2 RESERVED (denied in Phase 1 rules). Employee-readable excess inventory request WITHOUT any sourceStoreId field.",
+      "type": "object",
+      "properties": {
+        "targetStoreId": { "type": "string", "maxLength": 128 },
+        "item": { "type": "string", "maxLength": 120 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "requestedQty": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["pending", "approved", "dispatched", "received", "rejected"] }
+      },
+      "required": ["targetStoreId", "item", "sku", "requestedQty", "unit", "status"]
+    },
+    "ExcessRequestAdminRouting": {
+      "title": "ExcessRequestAdminRouting",
+      "description": "PHASE 2 RESERVED (denied in Phase 1 rules). Admin-only routing subdocument storing sourceStoreId strictly isolated from employee reads.",
+      "type": "object",
+      "properties": {
+        "sourceStoreId": { "type": "string", "maxLength": 128 },
+        "sourceInventoryId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["sourceStoreId", "sourceInventoryId"]
+    },
+    "ConfigAdminDirectory": {
+      "title": "ConfigAdminDirectory",
+      "description": "PII-free list of active admin UIDs so employee transactions can route notifications strictly to active admins without listing /users.",
+      "type": "object",
+      "properties": {
+        "adminUids": { "type": "array", "description": "Bounded list of up to 25 active admin UIDs." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminUids", "updatedAt"]
+    },
+    "MaintenanceTicket": {
+      "title": "MaintenanceTicket",
+      "description": "Store maintenance ticket supporting Open -> Assigned -> In Progress -> Done -> Closed workflow with cross-store assignee isolation.",
+      "type": "object",
+      "properties": {
+        "ticketNumber": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^TKT-[0-9]{8}-[A-Z0-9]{4}$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 1200 },
+        "category": { "type": "string", "enum": ["electrical", "plumbing", "refrigeration", "fuel_pump", "hvac", "pos_it", "building", "safety", "other"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["open", "assigned", "in_progress", "done", "closed"] },
+        "raisedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "raisedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "raisedByEmployeeId": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "assigneeUid": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "assigneeName": { "type": "string", "maxLength": 80 },
+        "assigneeEmployeeId": { "type": "string", "maxLength": 24, "pattern": "^(|[A-Z0-9_\\-]+)$" },
+        "noteCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "closedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ticketNumber", "storeId", "storeName", "title", "description", "category", "priority", "status",
+        "raisedByUid", "raisedByName", "raisedByEmployeeId",
+        "assigneeUid", "assigneeName", "assigneeEmployeeId",
+        "noteCount", "createdAt", "updatedAt", "updatedByUid", "updatedByName", "closedAt"
+      ]
+    },
+    "TaskAssignment": {
+      "title": "TaskAssignment",
+      "description": "Admin-assigned task scoped to a store and an active employee (supports cross-store assignees without exposing other store records).",
+      "type": "object",
+      "properties": {
+        "taskNumber": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^TSK-[0-9]{8}-[A-Z0-9]{4}$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "dueDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["assigned", "in_progress", "done", "closed"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdByEmployeeId": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "assigneeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assigneeName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "assigneeEmployeeId": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "noteCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "closedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "taskNumber", "storeId", "storeName", "title", "description", "priority", "dueDate", "status",
+        "createdByUid", "createdByName", "createdByEmployeeId",
+        "assigneeUid", "assigneeName", "assigneeEmployeeId",
+        "noteCount", "createdAt", "updatedAt", "updatedByUid", "updatedByName", "closedAt"
+      ]
+    },
+    "HistoryEntry": {
+      "title": "HistoryEntry",
+      "description": "Immutable append-only status change and progress note entry under a ticket or task.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["created", "assigned", "reassigned", "status_changed", "note", "closed", "reopened", "updated"] },
+        "note": { "type": "string", "maxLength": 600 },
+        "fromStatus": { "type": "string", "maxLength": 20 },
+        "toStatus": { "type": "string", "maxLength": 20 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "actorEmployeeId": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "note", "fromStatus", "toStatus", "actorUid", "actorName", "actorEmployeeId", "timestamp"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Recipient-scoped live in-app notification. Readable only by recipientUid; updatable only to mark read=true.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["ticket_created", "ticket_assigned", "ticket_reassigned", "ticket_note", "ticket_done", "task_assigned", "task_reassigned", "task_note", "task_done"] },
+        "itemType": { "type": "string", "enum": ["ticket", "task"] },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemNumber": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "type", "itemType", "itemId", "itemNumber", "title", "message", "actorUid", "actorName", "read", "createdAt", "readAt"]
+    }
+  },
+  "firestore": {
+    "/config/bootstrap": {
+      "schema": { "$ref": "#/entities/ConfigBootstrap" },
+      "description": "Singleton lock created atomically with the first admin user. Publicly readable boolean only; never writable again once created."
+    },
+    "/config/adminDirectory": {
+      "schema": { "$ref": "#/entities/ConfigAdminDirectory" },
+      "description": "PII-free list of active admin UIDs readable by active users to send notifications to admins without accessing /users."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles with role, assigned stores, permissions (including raiseTickets and viewStoreTickets), and active status. Readable only by owner or active admin."
+    },
+    "/staffDirectory/{uid}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryEntry" },
+      "description": "PII-free staff directory projection synced atomically by admin for employees with viewStaff permission."
+    },
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Store locations. Admins manage all; active employees read only assigned stores."
+    },
+    "/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Per-store inventory items. Gated by active status, assignedStoreIds, and viewInventory/addInventory/editInventory permissions."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Per-store USD expenses. Gated by active status, assignedStoreIds, and viewExpenses/addExpenses permissions. Updates/deletes admin-only."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only audit log. Active users may append entries tied to their own UID; only active admins may read."
+    },
+    "/excessRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ExcessRequestPublic" },
+      "description": "Reserved for Phase 3 (locked deny-all). Never stores sourceStoreId."
+    },
+    "/excessRequests/{requestId}/adminRouting/source": {
+      "schema": { "$ref": "#/entities/ExcessRequestAdminRouting" },
+      "description": "Reserved for Phase 3 (locked deny-all). Strictly admin-only sourceStoreId isolation."
+    },
+    "/maintenanceTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/MaintenanceTicket" },
+      "description": "Maintenance tickets readable by admin, raiser, assignee (even cross-store), or store-assigned employee with viewStoreTickets."
+    },
+    "/maintenanceTickets/{ticketId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "Immutable append-only history log for maintenance tickets."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskAssignment" },
+      "description": "Admin-assigned tasks readable only by active admin or assigned employee (even cross-store)."
+    },
+    "/tasks/{taskId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "Immutable append-only history log for tasks."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User-scoped in-app notifications. Recipients can only read their own and mark read=true."
+    }
+  }
+}

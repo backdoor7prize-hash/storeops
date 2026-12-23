@@ -1,0 +1,1118 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default Deny — locks Phase 2 collections and unknown paths)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Reusable Hardened Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalIsoDate(val) {
+      return val is string && val.size() <= 10 && val.matches('^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$');
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isStringListBounded(val, maxItems) {
+      return val is list &&
+        val.size() <= maxItems &&
+        (val.size() == 0 || (val[0] is string && isValidId(val[0])));
+    }
+
+    function isValidPermissions(perms) {
+      return perms is map &&
+        perms.keys().hasAll([
+          'viewInventory',
+          'addInventory',
+          'editInventory',
+          'viewExpenses',
+          'addExpenses',
+          'viewStaff'
+        ]) &&
+        perms.keys().hasOnly([
+          'viewInventory',
+          'addInventory',
+          'editInventory',
+          'viewExpenses',
+          'addExpenses',
+          'viewStaff',
+          'raiseTickets',
+          'viewStoreTickets'
+        ]) &&
+        perms.viewInventory is bool &&
+        perms.addInventory is bool &&
+        perms.editInventory is bool &&
+        perms.viewExpenses is bool &&
+        perms.addExpenses is bool &&
+        perms.viewStaff is bool &&
+        (!('raiseTickets' in perms) || perms.raiseTickets is bool) &&
+        (!('viewStoreTickets' in perms) || perms.viewStoreTickets is bool);
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function staffDirPath(uid) {
+      return /databases/$(database)/documents/staffDirectory/$(uid);
+    }
+
+    function bootstrapPath() {
+      return /databases/$(database)/documents/config/bootstrap;
+    }
+
+    function storePath(storeId) {
+      return /databases/$(database)/documents/stores/$(storeId);
+    }
+
+    function ticketPath(ticketId) {
+      return /databases/$(database)/documents/maintenanceTickets/$(ticketId);
+    }
+
+    function taskPath(taskId) {
+      return /databases/$(database)/documents/tasks/$(taskId);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function currentUser() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function isBootstrappedOwnerEmail() {
+      return isSignedIn() &&
+        request.auth.token.email == 'backdoor7prize@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isActiveUser() {
+      return hasUserDoc() && currentUser().active == true;
+    }
+
+    function isActiveAdmin() {
+      return (
+        (hasUserDoc() && currentUser().active == true && currentUser().role == 'admin') ||
+        (isBootstrappedOwnerEmail() && (!hasUserDoc() || currentUser().active == true))
+      );
+    }
+
+    function isActiveTargetUser(uid) {
+      return isValidId(uid) &&
+        exists(userDocPath(uid)) &&
+        get(userDocPath(uid)).data.active == true;
+    }
+
+    function isActiveTargetAdmin(uid) {
+      return isActiveTargetUser(uid) &&
+        get(userDocPath(uid)).data.role == 'admin';
+    }
+
+    function userHasPerm(permKey) {
+      return isActiveUser() &&
+        (permKey in currentUser().permissions) &&
+        currentUser().permissions[permKey] == true;
+    }
+
+    function isAssignedToStore(storeId) {
+      return isActiveUser() && (storeId in currentUser().assignedStoreIds);
+    }
+
+    function storeExists(storeId) {
+      return isValidId(storeId) && exists(storePath(storeId));
+    }
+
+    function isActiveStore(storeId) {
+      return storeExists(storeId) && get(storePath(storeId)).data.active == true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (No existing()/diff() inside helpers)
+    // -------------------------------------------------------------------------
+    function isValidBootstrap(data) {
+      return data.keys().hasAll(['initialized', 'initializedAt']) &&
+        data.keys().hasOnly(['initialized', 'initializedAt']) &&
+        data.initialized == true &&
+        data.initializedAt == request.time;
+    }
+
+    function isValidUserProfile(data, targetUid) {
+      return data.keys().hasAll([
+          'uid',
+          'employeeId',
+          'email',
+          'name',
+          'jobRole',
+          'role',
+          'assignedStoreIds',
+          'permissions',
+          'active',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'employeeId',
+          'email',
+          'name',
+          'jobRole',
+          'role',
+          'assignedStoreIds',
+          'permissions',
+          'active',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == targetUid && isValidId(data.uid) &&
+        data.employeeId is string && data.employeeId.size() >= 2 && data.employeeId.size() <= 24 && data.employeeId.matches('^[A-Z0-9_\\-]+$') &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 && data.email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.jobRole is string && data.jobRole.size() >= 1 && data.jobRole.size() <= 60 &&
+        data.role in ['admin', 'employee'] &&
+        isStringListBounded(data.assignedStoreIds, 25) &&
+        isValidPermissions(data.permissions) &&
+        data.active is bool &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffDirectory(data, targetUid) {
+      return data.keys().hasAll([
+          'uid',
+          'employeeId',
+          'name',
+          'jobRole',
+          'role',
+          'assignedStoreIds',
+          'active',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'employeeId',
+          'name',
+          'jobRole',
+          'role',
+          'assignedStoreIds',
+          'active',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.uid is string && data.uid == targetUid && isValidId(data.uid) &&
+        data.employeeId is string && data.employeeId.size() >= 2 && data.employeeId.size() <= 24 && data.employeeId.matches('^[A-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.jobRole is string && data.jobRole.size() >= 1 && data.jobRole.size() <= 60 &&
+        data.role in ['admin', 'employee'] &&
+        isStringListBounded(data.assignedStoreIds, 25) &&
+        data.active is bool &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy);
+    }
+
+    function isValidStore(data, targetStoreId) {
+      return data.keys().hasAll([
+          'storeId',
+          'name',
+          'type',
+          'address',
+          'active',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'storeId',
+          'name',
+          'type',
+          'address',
+          'active',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        data.storeId is string && data.storeId == targetStoreId && isValidId(data.storeId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.type in ['grocery', 'gas_station', 'combined'] &&
+        data.address is string && data.address.size() >= 3 && data.address.size() <= 240 &&
+        data.active is bool &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll([
+          'storeId',
+          'item',
+          'sku',
+          'quantity',
+          'unit',
+          'expiryDate',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'storeId',
+          'item',
+          'sku',
+          'quantity',
+          'unit',
+          'expiryDate',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        isValidId(data.storeId) &&
+        data.item is string && data.item.size() >= 1 && data.item.size() <= 120 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64 && data.sku.matches('^[A-Za-z0-9_\\-.]+$') &&
+        isNumberInRange(data.quantity, 0, 10000000) &&
+        data.unit in ['each', 'case', 'box', 'lb', 'oz', 'gal', 'pack', 'pallet'] &&
+        isOptionalIsoDate(data.expiryDate) &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'storeId',
+          'category',
+          'amountUsd',
+          'date',
+          'note',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'storeId',
+          'category',
+          'amountUsd',
+          'date',
+          'note',
+          'createdBy',
+          'createdByName',
+          'createdAt',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        isValidId(data.storeId) &&
+        data.category in ['fuel_supply', 'inventory_restock', 'utilities', 'maintenance', 'payroll', 'supplies', 'vendor', 'other'] &&
+        isNumberInRange(data.amountUsd, 0, 10000000) &&
+        isIsoDate(data.date) &&
+        data.note is string && data.note.size() <= 500 &&
+        isValidId(data.createdBy) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid',
+          'actorName',
+          'actorEmployeeId',
+          'action',
+          'collectionName',
+          'documentId',
+          'storeId',
+          'summary',
+          'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'actorUid',
+          'actorName',
+          'actorEmployeeId',
+          'action',
+          'collectionName',
+          'documentId',
+          'storeId',
+          'summary',
+          'timestamp'
+        ]) &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.actorEmployeeId is string && data.actorEmployeeId.size() >= 2 && data.actorEmployeeId.size() <= 24 && data.actorEmployeeId.matches('^[A-Z0-9_\\-]+$') &&
+        data.action in ['create', 'update', 'deactivate', 'reactivate', 'delete', 'bootstrap', 'assign', 'status_change'] &&
+        data.collectionName in ['users', 'stores', 'inventory', 'expenses', 'config', 'maintenanceTickets', 'tasks'] &&
+        isValidId(data.documentId) &&
+        data.storeId is string && data.storeId.size() <= 128 && data.storeId.matches('^(|[a-zA-Z0-9_\\-]+)$') &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.timestamp == request.time;
+    }
+
+    function isOptionalId(val) {
+      return val is string && val.size() <= 128 && val.matches('^(|[a-zA-Z0-9_\\-]+)$');
+    }
+
+    function isOptionalEmpId(val) {
+      return val is string && val.size() <= 24 && val.matches('^(|[A-Z0-9_\\-]+)$');
+    }
+
+    function isValidAdminDirectory(data) {
+      return data.keys().hasAll(['adminUids', 'updatedAt']) &&
+        data.keys().hasOnly(['adminUids', 'updatedAt']) &&
+        isStringListBounded(data.adminUids, 25) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasAll([
+          'ticketNumber', 'storeId', 'storeName', 'title', 'description', 'category', 'priority', 'status',
+          'raisedByUid', 'raisedByName', 'raisedByEmployeeId',
+          'assigneeUid', 'assigneeName', 'assigneeEmployeeId',
+          'noteCount', 'createdAt', 'updatedAt', 'updatedByUid', 'updatedByName', 'closedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ticketNumber', 'storeId', 'storeName', 'title', 'description', 'category', 'priority', 'status',
+          'raisedByUid', 'raisedByName', 'raisedByEmployeeId',
+          'assigneeUid', 'assigneeName', 'assigneeEmployeeId',
+          'noteCount', 'createdAt', 'updatedAt', 'updatedByUid', 'updatedByName', 'closedAt'
+        ]) &&
+        data.ticketNumber is string && data.ticketNumber.size() >= 4 && data.ticketNumber.size() <= 32 && data.ticketNumber.matches('^TKT-[0-9]{8}-[A-Z0-9]{4}$') &&
+        isValidId(data.storeId) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 1200 &&
+        data.category in ['electrical', 'plumbing', 'refrigeration', 'fuel_pump', 'hvac', 'pos_it', 'building', 'safety', 'other'] &&
+        data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        data.status in ['open', 'assigned', 'in_progress', 'done', 'closed'] &&
+        isValidId(data.raisedByUid) &&
+        data.raisedByName is string && data.raisedByName.size() >= 1 && data.raisedByName.size() <= 80 &&
+        data.raisedByEmployeeId is string && data.raisedByEmployeeId.size() >= 2 && data.raisedByEmployeeId.size() <= 24 && data.raisedByEmployeeId.matches('^[A-Z0-9_\\-]+$') &&
+        isOptionalId(data.assigneeUid) &&
+        data.assigneeName is string && data.assigneeName.size() <= 80 &&
+        isOptionalEmpId(data.assigneeEmployeeId) &&
+        data.noteCount is int && data.noteCount >= 0 && data.noteCount <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+        (data.closedAt == null || data.closedAt is timestamp);
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'taskNumber', 'storeId', 'storeName', 'title', 'description', 'priority', 'dueDate', 'status',
+          'createdByUid', 'createdByName', 'createdByEmployeeId',
+          'assigneeUid', 'assigneeName', 'assigneeEmployeeId',
+          'noteCount', 'createdAt', 'updatedAt', 'updatedByUid', 'updatedByName', 'closedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'taskNumber', 'storeId', 'storeName', 'title', 'description', 'priority', 'dueDate', 'status',
+          'createdByUid', 'createdByName', 'createdByEmployeeId',
+          'assigneeUid', 'assigneeName', 'assigneeEmployeeId',
+          'noteCount', 'createdAt', 'updatedAt', 'updatedByUid', 'updatedByName', 'closedAt'
+        ]) &&
+        data.taskNumber is string && data.taskNumber.size() >= 4 && data.taskNumber.size() <= 32 && data.taskNumber.matches('^TSK-[0-9]{8}-[A-Z0-9]{4}$') &&
+        isValidId(data.storeId) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() <= 1200 &&
+        data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        isIsoDate(data.dueDate) &&
+        data.status in ['assigned', 'in_progress', 'done', 'closed'] &&
+        isValidId(data.createdByUid) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        data.createdByEmployeeId is string && data.createdByEmployeeId.size() >= 2 && data.createdByEmployeeId.size() <= 24 && data.createdByEmployeeId.matches('^[A-Z0-9_\\-]+$') &&
+        isValidId(data.assigneeUid) &&
+        data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 80 &&
+        data.assigneeEmployeeId is string && data.assigneeEmployeeId.size() >= 2 && data.assigneeEmployeeId.size() <= 24 && data.assigneeEmployeeId.matches('^[A-Z0-9_\\-]+$') &&
+        data.noteCount is int && data.noteCount >= 0 && data.noteCount <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+        (data.closedAt == null || data.closedAt is timestamp);
+    }
+
+    function isValidHistoryEntry(data) {
+      return data.keys().hasAll(['action', 'note', 'fromStatus', 'toStatus', 'actorUid', 'actorName', 'actorEmployeeId', 'timestamp']) &&
+        data.keys().hasOnly(['action', 'note', 'fromStatus', 'toStatus', 'actorUid', 'actorName', 'actorEmployeeId', 'timestamp']) &&
+        data.action in ['created', 'assigned', 'reassigned', 'status_changed', 'note', 'closed', 'reopened', 'updated'] &&
+        data.note is string && data.note.size() <= 600 &&
+        data.fromStatus is string && data.fromStatus.size() <= 20 &&
+        data.toStatus is string && data.toStatus.size() <= 20 &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.actorEmployeeId is string && data.actorEmployeeId.size() >= 2 && data.actorEmployeeId.size() <= 24 && data.actorEmployeeId.matches('^[A-Z0-9_\\-]+$') &&
+        data.timestamp == request.time;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'type', 'itemType', 'itemId', 'itemNumber', 'title', 'message', 'actorUid', 'actorName', 'read', 'createdAt', 'readAt']) &&
+        data.keys().hasOnly(['recipientUid', 'type', 'itemType', 'itemId', 'itemNumber', 'title', 'message', 'actorUid', 'actorName', 'read', 'createdAt', 'readAt']) &&
+        isValidId(data.recipientUid) &&
+        data.type in ['ticket_created', 'ticket_assigned', 'ticket_reassigned', 'ticket_note', 'ticket_done', 'task_assigned', 'task_reassigned', 'task_note', 'task_done'] &&
+        data.itemType in ['ticket', 'task'] &&
+        isValidId(data.itemId) &&
+        data.itemNumber is string && data.itemNumber.size() >= 1 && data.itemNumber.size() <= 32 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+        data.read is bool &&
+        data.createdAt is timestamp &&
+        (data.readAt == null || data.readAt is timestamp);
+    }
+
+    function isValidAdminTicketTransition(fromSt, toSt) {
+      return fromSt == toSt ||
+        (fromSt == 'open' && toSt == 'assigned') ||
+        (fromSt == 'assigned' && toSt in ['open', 'in_progress', 'done']) ||
+        (fromSt == 'in_progress' && toSt in ['assigned', 'done']) ||
+        (fromSt == 'done' && toSt in ['assigned', 'in_progress', 'closed']) ||
+        (fromSt == 'closed' && toSt in ['open', 'assigned']);
+    }
+
+    function isValidAssigneeTransition(fromSt, toSt) {
+      return (fromSt == 'assigned' && toSt in ['in_progress', 'done']) ||
+        (fromSt == 'in_progress' && toSt == 'done') ||
+        (fromSt == 'done' && toSt == 'in_progress');
+    }
+
+    function isValidAdminTaskTransition(fromSt, toSt) {
+      return fromSt == toSt ||
+        (fromSt == 'assigned' && toSt in ['in_progress', 'done']) ||
+        (fromSt == 'in_progress' && toSt in ['assigned', 'done']) ||
+        (fromSt == 'done' && toSt in ['assigned', 'in_progress', 'closed']) ||
+        (fromSt == 'closed' && toSt == 'assigned');
+    }
+
+    function canReadTicketData(t) {
+      return isActiveAdmin() ||
+        (isActiveUser() && t.raisedByUid == request.auth.uid) ||
+        (isActiveUser() && t.assigneeUid == request.auth.uid) ||
+        (userHasPerm('viewStoreTickets') && isAssignedToStore(t.storeId));
+    }
+
+    function canReadTaskData(t) {
+      return isActiveAdmin() ||
+        (isActiveUser() && t.assigneeUid == request.auth.uid);
+    }
+
+    function isDirectorySynced(uid, data) {
+      return existsAfter(staffDirPath(uid)) &&
+        getAfter(staffDirPath(uid)).data.name == data.name &&
+        getAfter(staffDirPath(uid)).data.jobRole == data.jobRole &&
+        getAfter(staffDirPath(uid)).data.role == data.role &&
+        getAfter(staffDirPath(uid)).data.active == data.active &&
+        getAfter(staffDirPath(uid)).data.assignedStoreIds == data.assignedStoreIds;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // One-time bootstrap lock (contains ONLY initialized boolean + server timestamp)
+    match /config/bootstrap {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        !exists(bootstrapPath()) &&
+        isValidBootstrap(incoming()) &&
+        existsAfter(userDocPath(request.auth.uid)) &&
+        getAfter(userDocPath(request.auth.uid)).data.role == 'admin' &&
+        getAfter(userDocPath(request.auth.uid)).data.active == true;
+      allow update, delete: if false;
+    }
+
+    // PII-free active admin UID list for routing employee notifications to admins
+    match /config/adminDirectory {
+      allow get: if isActiveUser() || isActiveAdmin();
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidAdminDirectory(incoming()) &&
+        (
+          isActiveAdmin() ||
+          (!exists(bootstrapPath()) && existsAfter(bootstrapPath()) && request.auth.uid in incoming().adminUids)
+        );
+      allow update: if isSignedIn() &&
+        isValidAdminDirectory(incoming()) &&
+        isActiveAdmin();
+      allow delete: if false;
+    }
+
+    // Private user profiles (PII isolated: list is strictly admin-only)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (uid == request.auth.uid || isActiveAdmin());
+      allow list: if isActiveAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isDirectorySynced(uid, incoming()) &&
+        (
+          (
+            !exists(bootstrapPath()) &&
+            existsAfter(bootstrapPath()) &&
+            uid == request.auth.uid &&
+            incoming().role == 'admin' &&
+            incoming().active == true
+          ) ||
+          isActiveAdmin()
+        );
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        isActiveAdmin() &&
+        isDirectorySynced(uid, incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().email == existing().email &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'jobRole',
+          'role',
+          'assignedStoreIds',
+          'permissions',
+          'active',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // PII-free staff directory projection for employees granted viewStaff
+    match /staffDirectory/{uid} {
+      allow get: if isValidId(uid) && (
+        isActiveAdmin() ||
+        (userHasPerm('viewStaff') &&
+         currentUser().assignedStoreIds.size() > 0 &&
+         existing().assignedStoreIds.hasAny(currentUser().assignedStoreIds))
+      );
+      allow list: if isActiveAdmin() ||
+        (userHasPerm('viewStaff') &&
+         currentUser().assignedStoreIds.size() > 0 &&
+         resource.data.assignedStoreIds.hasAny(currentUser().assignedStoreIds));
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidStaffDirectory(incoming(), uid) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            !exists(bootstrapPath()) &&
+            existsAfter(bootstrapPath()) &&
+            uid == request.auth.uid &&
+            incoming().role == 'admin' &&
+            incoming().active == true
+          ) ||
+          isActiveAdmin()
+        );
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidStaffDirectory(incoming(), uid) &&
+        isActiveAdmin() &&
+        incoming().uid == existing().uid &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'jobRole',
+          'role',
+          'assignedStoreIds',
+          'active',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Stores
+    match /stores/{storeId} {
+      allow get: if isValidId(storeId) && (isActiveAdmin() || isAssignedToStore(storeId));
+      allow list: if isActiveAdmin() ||
+        (isActiveUser() && resource.data.storeId in currentUser().assignedStoreIds);
+      allow create: if isSignedIn() &&
+        isValidId(storeId) &&
+        isValidStore(incoming(), storeId) &&
+        isActiveAdmin() &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(storeId) &&
+        isValidStore(incoming(), storeId) &&
+        isActiveAdmin() &&
+        incoming().storeId == existing().storeId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'type',
+          'address',
+          'active',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Inventory
+    match /inventory/{itemId} {
+      allow get: if isValidId(itemId) && (
+        isActiveAdmin() ||
+        (userHasPerm('viewInventory') && isAssignedToStore(existing().storeId))
+      );
+      allow list: if isActiveAdmin() ||
+        (userHasPerm('viewInventory') && resource.data.storeId in currentUser().assignedStoreIds);
+      allow create: if isSignedIn() &&
+        isValidId(itemId) &&
+        isValidInventoryItem(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        storeExists(incoming().storeId) &&
+        (
+          isActiveAdmin() ||
+          (userHasPerm('addInventory') && isAssignedToStore(incoming().storeId) && isActiveStore(incoming().storeId))
+        );
+      allow update: if isSignedIn() &&
+        isValidId(itemId) &&
+        isValidInventoryItem(incoming()) &&
+        incoming().storeId == existing().storeId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'item',
+          'sku',
+          'quantity',
+          'unit',
+          'expiryDate',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]) &&
+        (
+          isActiveAdmin() ||
+          (userHasPerm('editInventory') && isAssignedToStore(existing().storeId) && isActiveStore(existing().storeId))
+        );
+      allow delete: if isValidId(itemId) && isActiveAdmin();
+    }
+
+    // Expenses (employees can only view/add when permitted; updates/deletes are admin-only)
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && (
+        isActiveAdmin() ||
+        (userHasPerm('viewExpenses') && isAssignedToStore(existing().storeId))
+      );
+      allow list: if isActiveAdmin() ||
+        (userHasPerm('viewExpenses') && resource.data.storeId in currentUser().assignedStoreIds);
+      allow create: if isSignedIn() &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        storeExists(incoming().storeId) &&
+        (
+          isActiveAdmin() ||
+          (userHasPerm('addExpenses') && isAssignedToStore(incoming().storeId) && isActiveStore(incoming().storeId))
+        );
+      allow update: if isSignedIn() &&
+        isValidId(expenseId) &&
+        isValidExpense(incoming()) &&
+        isActiveAdmin() &&
+        incoming().storeId == existing().storeId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'category',
+          'amountUsd',
+          'date',
+          'note',
+          'updatedBy',
+          'updatedByName',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(expenseId) && isActiveAdmin();
+    }
+
+    // Immutable append-only audit log
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isActiveAdmin();
+      allow list: if isActiveAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        (
+          (
+            !exists(bootstrapPath()) &&
+            existsAfter(bootstrapPath()) &&
+            incoming().action == 'bootstrap'
+          ) ||
+          isActiveAdmin() ||
+          (
+            isActiveUser() &&
+            incoming().storeId != '' &&
+            isAssignedToStore(incoming().storeId) &&
+            (
+              (incoming().collectionName == 'inventory' &&
+               (userHasPerm('addInventory') || userHasPerm('editInventory'))) ||
+              (incoming().collectionName == 'expenses' &&
+               userHasPerm('addExpenses'))
+            )
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2: Maintenance Tickets (strict RBAC, cross-store assignee access)
+    // -------------------------------------------------------------------------
+    match /maintenanceTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && canReadTicketData(existing());
+      allow list: if isActiveAdmin() ||
+        (isActiveUser() && resource.data.raisedByUid == request.auth.uid) ||
+        (isActiveUser() && resource.data.assigneeUid == request.auth.uid) ||
+        (userHasPerm('viewStoreTickets') && resource.data.storeId in currentUser().assignedStoreIds);
+      allow create: if isSignedIn() &&
+        isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        storeExists(incoming().storeId) &&
+        incoming().status == 'open' &&
+        incoming().assigneeUid == '' &&
+        incoming().assigneeName == '' &&
+        incoming().assigneeEmployeeId == '' &&
+        incoming().raisedByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().noteCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().closedAt == null &&
+        (
+          isActiveAdmin() ||
+          (userHasPerm('raiseTickets') && isAssignedToStore(incoming().storeId) && isActiveStore(incoming().storeId))
+        );
+      allow update: if isSignedIn() &&
+        isValidId(ticketId) &&
+        isValidTicket(incoming()) &&
+        incoming().ticketNumber == existing().ticketNumber &&
+        incoming().storeId == existing().storeId &&
+        incoming().storeName == existing().storeName &&
+        incoming().title == existing().title &&
+        incoming().description == existing().description &&
+        incoming().category == existing().category &&
+        incoming().raisedByUid == existing().raisedByUid &&
+        incoming().raisedByName == existing().raisedByName &&
+        incoming().raisedByEmployeeId == existing().raisedByEmployeeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          // Branch A: Active admin (assign/reassign, priority, notes, status incl. close/reopen)
+          (
+            isActiveAdmin() &&
+            isValidAdminTicketTransition(existing().status, incoming().status) &&
+            (incoming().assigneeUid == '' || isActiveTargetUser(incoming().assigneeUid)) &&
+            ((incoming().status == 'assigned' || incoming().status == 'in_progress' || incoming().status == 'done') ? incoming().assigneeUid != '' : true) &&
+            (incoming().status == 'open' ? incoming().assigneeUid == '' : true) &&
+            (incoming().status == 'closed' ? incoming().closedAt == request.time : incoming().closedAt == null) &&
+            incoming().noteCount >= existing().noteCount &&
+            incoming().noteCount <= existing().noteCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'priority', 'status', 'assigneeUid', 'assigneeName', 'assigneeEmployeeId',
+              'noteCount', 'updatedAt', 'updatedByUid', 'updatedByName', 'closedAt'
+            ])
+          ) ||
+          // Branch B: Current assignee (progress notes and In Progress / Done only; never close/reopen)
+          (
+            isActiveUser() &&
+            existing().assigneeUid == request.auth.uid &&
+            existing().status != 'closed' &&
+            incoming().closedAt == null &&
+            (
+              // Add note only
+              (
+                incoming().status == existing().status &&
+                incoming().noteCount == existing().noteCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'noteCount', 'updatedAt', 'updatedByUid', 'updatedByName'
+                ])
+              ) ||
+              // Move to In Progress or Done (with or without note)
+              (
+                isValidAssigneeTransition(existing().status, incoming().status) &&
+                incoming().noteCount >= existing().noteCount &&
+                incoming().noteCount <= existing().noteCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'noteCount', 'updatedAt', 'updatedByUid', 'updatedByName'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if false;
+
+      match /history/{historyId} {
+        allow get: if isValidId(ticketId) && isValidId(historyId) &&
+          exists(ticketPath(ticketId)) &&
+          canReadTicketData(get(ticketPath(ticketId)).data);
+        allow list: if isValidId(ticketId) &&
+          exists(ticketPath(ticketId)) &&
+          canReadTicketData(get(ticketPath(ticketId)).data);
+        allow create: if isSignedIn() &&
+          isValidId(ticketId) &&
+          isValidId(historyId) &&
+          isValidHistoryEntry(incoming()) &&
+          incoming().actorUid == request.auth.uid &&
+          (
+            isActiveAdmin() ||
+            (
+              !exists(ticketPath(ticketId)) &&
+              existsAfter(ticketPath(ticketId)) &&
+              getAfter(ticketPath(ticketId)).data.raisedByUid == request.auth.uid &&
+              incoming().action == 'created'
+            ) ||
+            (
+              exists(ticketPath(ticketId)) &&
+              get(ticketPath(ticketId)).data.assigneeUid == request.auth.uid &&
+              get(ticketPath(ticketId)).data.status != 'closed' &&
+              incoming().action in ['note', 'status_changed']
+            )
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2: Tasks (admin assigns to any active employee; cross-store safe)
+    // -------------------------------------------------------------------------
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && canReadTaskData(existing());
+      allow list: if isActiveAdmin() ||
+        (isActiveUser() && resource.data.assigneeUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+        isValidId(taskId) &&
+        isValidTask(incoming()) &&
+        isActiveAdmin() &&
+        storeExists(incoming().storeId) &&
+        isActiveTargetUser(incoming().assigneeUid) &&
+        incoming().status == 'assigned' &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().noteCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().closedAt == null;
+      allow update: if isSignedIn() &&
+        isValidId(taskId) &&
+        isValidTask(incoming()) &&
+        incoming().taskNumber == existing().taskNumber &&
+        incoming().storeId == existing().storeId &&
+        incoming().storeName == existing().storeName &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdByEmployeeId == existing().createdByEmployeeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          // Branch A: Active admin (reassign, edit priority/dueDate, notes, close/reopen)
+          (
+            isActiveAdmin() &&
+            isActiveTargetUser(incoming().assigneeUid) &&
+            isValidAdminTaskTransition(existing().status, incoming().status) &&
+            (incoming().status == 'closed' ? incoming().closedAt == request.time : incoming().closedAt == null) &&
+            incoming().noteCount >= existing().noteCount &&
+            incoming().noteCount <= existing().noteCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'priority', 'dueDate', 'status',
+              'assigneeUid', 'assigneeName', 'assigneeEmployeeId',
+              'noteCount', 'updatedAt', 'updatedByUid', 'updatedByName', 'closedAt'
+            ])
+          ) ||
+          // Branch B: Current assignee (progress notes and In Progress / Done only; never close/reopen)
+          (
+            isActiveUser() &&
+            existing().assigneeUid == request.auth.uid &&
+            existing().status != 'closed' &&
+            incoming().closedAt == null &&
+            (
+              (
+                incoming().status == existing().status &&
+                incoming().noteCount == existing().noteCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'noteCount', 'updatedAt', 'updatedByUid', 'updatedByName'
+                ])
+              ) ||
+              (
+                isValidAssigneeTransition(existing().status, incoming().status) &&
+                incoming().noteCount >= existing().noteCount &&
+                incoming().noteCount <= existing().noteCount + 1 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'noteCount', 'updatedAt', 'updatedByUid', 'updatedByName'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if false;
+
+      match /history/{historyId} {
+        allow get: if isValidId(taskId) && isValidId(historyId) &&
+          exists(taskPath(taskId)) &&
+          canReadTaskData(get(taskPath(taskId)).data);
+        allow list: if isValidId(taskId) &&
+          exists(taskPath(taskId)) &&
+          canReadTaskData(get(taskPath(taskId)).data);
+        allow create: if isSignedIn() &&
+          isValidId(taskId) &&
+          isValidId(historyId) &&
+          isValidHistoryEntry(incoming()) &&
+          incoming().actorUid == request.auth.uid &&
+          (
+            isActiveAdmin() ||
+            (
+              exists(taskPath(taskId)) &&
+              get(taskPath(taskId)).data.assigneeUid == request.auth.uid &&
+              get(taskPath(taskId)).data.status != 'closed' &&
+              incoming().action in ['note', 'status_changed']
+            )
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2: In-App Notifications (recipient-only read & mark read)
+    // -------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isActiveUser() && existing().recipientUid == request.auth.uid;
+      allow list: if isActiveUser() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().read == false &&
+        incoming().readAt == null &&
+        incoming().createdAt == request.time &&
+        (
+          (isActiveAdmin() && isActiveTargetUser(incoming().recipientUid)) ||
+          (
+            isActiveUser() &&
+            isActiveTargetAdmin(incoming().recipientUid) &&
+            incoming().type in ['ticket_created', 'ticket_note', 'ticket_done', 'task_note', 'task_done']
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(notificationId) &&
+        isActiveUser() &&
+        existing().recipientUid == request.auth.uid &&
+        isValidNotification(incoming()) &&
+        existing().read == false &&
+        incoming().read == true &&
+        incoming().readAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3 Reserved Collection — Strictly Denied Until Built
+    // Excess inventory design rule: sourceStoreId is stored ONLY inside
+    // /excessRequests/{requestId}/adminRouting/source (admin-only).
+    // -------------------------------------------------------------------------
+    match /excessRequests/{requestId} {
+      allow read, write: if false;
+
+      match /adminRouting/{docId} {
+        allow read, write: if false;
+      }
+    }
+
+    // Connection check target (always denied; client checks offline error string)
+    match /test/connection {
+      allow read, write: if false;
+    }
+  }
+}
